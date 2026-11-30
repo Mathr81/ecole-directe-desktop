@@ -3,6 +3,7 @@
 //   1. la liste des messages renvoie-t-elle un compteur de non-lus ?
 //   2. la reponse renouvelle-t-elle le jeton (en-tete x-token different) ?
 //   3. le jeton de depart repond-il toujours apres l'appel ?
+//   4. repond-il encore sans cookie de session (voir auth/site-cookies.js) ?
 //
 // Un login simule la session de la page. La liste des messages est lue en
 // lecture seule : rien n'est marque comme lu.
@@ -20,6 +21,7 @@ const userDataPath = resolveUserDataPath();
 
 const { createEdApi } = require("../src/main/auth/ed-api");
 const { createCredentialsStore } = require("../src/main/auth/credentials-store");
+const { createSiteCookies } = require("../src/main/auth/site-cookies");
 const { messagerieBadgeCount } = require("../src/main/auth/session-payload");
 
 const log = (...a) => process.stdout.write("[diag] " + a.join(" ") + "\n");
@@ -98,11 +100,16 @@ app.whenReady().then(async () => {
   );
   log("jeton apres  : code", again.json.code, "| x-code", again.xCode);
 
+  // ---- 4. Le jeton se passe-t-il des cookies ? ----
+  log("cookies      :", await createSiteCookies(ses.cookies).clearSessionCookies(), "efface(s)");
+  const bare = await edApi.unreadMessagesCount({ token, eleveId: account.id });
+  log("sans cookies :", bare.count !== null ? "jeton accepte" : `jeton refuse (expire : ${bare.expired})`);
+
   const counter = data.pagination && typeof data.pagination.messagesRecusNotReadCount === "number";
-  const ok = messages.json.code === 200 && counter && again.json.code === 200;
+  const ok = messages.json.code === 200 && counter && again.json.code === 200 && bare.count !== null;
   log("");
   log(ok
-    ? "VERDICT : le jeton de la page suffit, compteur present, jeton intact."
+    ? "VERDICT : le jeton de la page suffit, compteur present, jeton intact, cookies inutiles."
     : "VERDICT : pas utilisable tel quel, voir le detail ci-dessus.");
   app.exit(ok ? 0 : 2);
 });

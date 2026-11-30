@@ -7,6 +7,9 @@
 //   { status: "ok",       state }
 //   { status: "needs2fa", question, propositions }
 //   { status: "failed",   code, message }
+//   { status: "failed",   code, message, unavailable: true, httpStatus }
+//     panne du reseau ou du serveur, a reessayer ; httpStatus vaut 0 sans
+//     reponse HTTP
 
 const { buildSessionState } = require("./session-payload");
 const { CODE_2FA_REQUIRED } = require("./ed-api");
@@ -28,6 +31,12 @@ function createAuthFlow({ edApi, credentialsStore, now = Date.now }) {
 
   function failed(code, message) {
     return { status: "failed", code, message };
+  }
+
+  function unavailable(err) {
+    const httpStatus = err.httpStatus || 0;
+    const code = httpStatus ? `HTTP_${httpStatus}` : "NETWORK_ERROR";
+    return { ...failed(code, err.message), unavailable: true, httpStatus };
   }
 
   function fromLoginResponse(res) {
@@ -66,7 +75,7 @@ function createAuthFlow({ edApi, credentialsStore, now = Date.now }) {
       }
       return fromLoginResponse(res);
     } catch (err) {
-      return failed("NETWORK_ERROR", err.message);
+      return unavailable(err);
     }
   }
 
@@ -89,7 +98,7 @@ function createAuthFlow({ edApi, credentialsStore, now = Date.now }) {
 
       return fromLoginResponse(await runLogin(faKeys));
     } catch (err) {
-      return failed("NETWORK_ERROR", err.message);
+      return unavailable(err);
     }
   }
 

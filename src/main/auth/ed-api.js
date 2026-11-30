@@ -32,12 +32,21 @@ const CODE_OK = 200;
 // doubleauth n'accepte que cet entete : X-Token y est rejete (code 520).
 const HEADER_2FA_TOKEN = "2FA-Token";
 
+// Sans limite, un serveur qui accepte la connexion sans jamais repondre
+// figerait l'application sur « Authentification… ».
+const TIMEOUT_MS = 30 * 1000;
+
+function httpError(status) {
+  return Object.assign(new Error(`Réponse HTTP ${status} inexploitable.`), { httpStatus: status });
+}
+
 const decodeB64 = (v) => Buffer.from(String(v || ""), "base64").toString("utf8");
 const encodeB64 = (v) => Buffer.from(String(v || ""), "utf8").toString("base64");
 
 function createEdApi({
   fetchImpl,
   readGtkCookie,
+  dropStaleCookies = async () => {},
   apiVersion = DEFAULT_API_VERSION,
   userAgent,
   warn = console.warn,
@@ -63,8 +72,16 @@ function createEdApi({
         ...extraHeaders,
       },
       body: encodeBody(payload),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return { json: await res.json(), headers: res.headers };
+    // Le code metier du corps fait foi. Sans lui (page d'erreur HTML, 400,
+    // maintenance), c'est une panne et non un refus de connexion.
+    const json = await res.json().catch((err) => {
+      if (err.name === "SyntaxError") return null;
+      throw err;
+    });
+    if (!json || typeof json.code !== "number") throw httpError(res.status);
+    return { json, headers: res.headers };
   }
 
   // Le GTK est obligatoire depuis le 24/03/2025 : sans lui l'API repond
@@ -72,11 +89,15 @@ function createEdApi({
   // corrects.
   async function gtkHeaders(mode) {
     const profile = profiles[mode];
-    await fetchImpl(`${BASE_URL}/v3/login.awp?gtk=1&v=${profile.apiVersion}`, {
+    await dropStaleCookies().catch((err) => warn("Ménage des cookies impossible :", err.message));
+    const res = await fetchImpl(`${BASE_URL}/v3/login.awp?gtk=1&v=${profile.apiVersion}`, {
       method: "GET",
       credentials: "include",
       headers: { "User-Agent": profile.userAgent },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
+    // Continuer sans GTK donnerait un 505, pris pour un mot de passe refuse.
+    if (!res.ok) throw httpError(res.status);
     const gtk = await readGtkCookie();
     return gtk ? { "X-Gtk": gtk } : {};
   }

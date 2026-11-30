@@ -9,7 +9,12 @@ const { setupAutoUpdater } = require("./features/updater");
 const { startBadgePolling, stopBadgePolling, applyBadge } = require("./features/badge");
 const { setupDownloads } = require("./features/downloads");
 const { setupTray, showWindow, startedHidden } = require("./features/tray");
-const { setupOfflineRecovery, waitBeforeRetry } = require("./features/offline");
+const {
+  setupOfflineRecovery,
+  waitBeforeRetry,
+  describeOutage,
+  isRetryableStatus,
+} = require("./features/offline");
 const { setupSleep, HAS_DRAFT } = require("./features/sleep");
 const { showNotice, clearNotice } = require("./features/page-notice");
 const { createMainWindow } = require("./windows/main-window");
@@ -21,6 +26,7 @@ const { createAuthFlow } = require("./auth/auth-flow");
 const { createReloginGuard } = require("./auth/relogin-guard");
 const { createExpiryWatcher, readApiCode, GRACE_MS } = require("./auth/expiry-watcher");
 const { createCredentialsStore } = require("./auth/credentials-store");
+const { createSiteCookies } = require("./auth/site-cookies");
 const {
   toSessionStorageEntries,
   toLocalStorageEntries,
@@ -123,11 +129,15 @@ const AUTH_BANNER_ID = "ed-auth-banner";
 const AUTH_NOTICE_ID = "ed-auth-notice";
 
 function showAuthBanner(mainWindow, code) {
+  // Pendant une panne, se connecter a la main echouerait aussi.
+  const outage = code !== "TROP_DE_TENTATIVES" && lastAuthFailure && lastAuthFailure.unavailable;
   showNotice(
     mainWindow,
     AUTH_BANNER_ID,
-    `Connexion automatique impossible (${code}). ` +
-      "Connectez-vous manuellement ci-dessous. Détails dans app.log.",
+    outage
+      ? `${describeOutage(lastAuthFailure.httpStatus)} Rechargez la page (Ctrl+R) dans quelques minutes.`
+      : `Connexion automatique impossible (${code}). ` +
+        "Connectez-vous manuellement ci-dessous. Détails dans app.log.",
     { tone: "error" }
   );
 }
@@ -185,7 +195,7 @@ async function promptTwoFa(parent, { question, propositions }) {
 // AUTHENTIFICATION
 // =========================
 
-// Code du dernier echec d'authentification, ou null apres un succes.
+// Dernier echec d'authentification (voir auth-flow.js), ou null apres un succes.
 let lastAuthFailure = null;
 
 async function ensureAuthenticated(mainWindow, deps) {
@@ -230,9 +240,17 @@ async function ensureAuthenticated(mainWindow, deps) {
   }
 
   console.error(`Authentification échouée (${result.code}) : ${result.message}`);
-  lastAuthFailure = result.code;
+  lastAuthFailure = result;
   setSessionSeed(null, []);
   return null;
+}
+
+// La connexion a reussi : un echec de chargement n'est pas un echec
+// d'authentification, et c'est la reprise (offline.js) qui s'en charge.
+async function loadOrLeaveToRecovery(mainWindow, url) {
+  await mainWindow.loadURL(url).catch((err) => {
+    console.warn("Chargement du site échoué :", err.message);
+  });
 }
 
 // =========================
@@ -242,8 +260,10 @@ async function ensureAuthenticated(mainWindow, deps) {
 function setupReloginOnRedirect(mainWindow, deps) {
   let inProgress = false;
 
-  mainWindow.webContents.on("did-navigate", async (event, navUrl) => {
+  mainWindow.webContents.on("did-navigate", async (event, navUrl, httpStatus) => {
     if (!navUrl.includes("/login") || inProgress) return;
+    // Page d'erreur du serveur : c'est a la reprise (offline.js) d'agir.
+    if (isRetryableStatus(httpStatus)) return;
 
     if (!deps.reloginGuard.shouldRetry()) {
       console.error("Reconnexion automatique abandonnée après trop de tentatives.");
@@ -261,7 +281,7 @@ function setupReloginOnRedirect(mainWindow, deps) {
       const state = await ensureAuthenticated(mainWindow, deps);
       if (state) {
         clearNotice(mainWindow, AUTH_BANNER_ID);
-        await mainWindow.loadURL(HOME_URL);
+        await loadOrLeaveToRecovery(mainWindow, HOME_URL);
         applyBadge(messagerieBadgeCount(state), mainWindow);
       } else {
         showAuthBanner(mainWindow, "AUTH_ECHOUEE");
@@ -347,7 +367,7 @@ function setupExpiryRecovery(mainWindow, deps) {
       }
 
       await writeSessionIntoPage(mainWindow, state, deps.credentialsStore.read().faKeys);
-      await mainWindow.loadURL(target);
+      await loadOrLeaveToRecovery(mainWindow, target);
 
       clearNotice(mainWindow, AUTH_BANNER_ID);
       applyBadge(messagerieBadgeCount(state), mainWindow);
@@ -420,6 +440,7 @@ async function main() {
   );
 
   const ses = session.defaultSession;
+  const siteCookies = createSiteCookies(ses.cookies);
 
   const edApi = createEdApi({
     fetchImpl: (url, init) => ses.fetch(url, init),
@@ -427,6 +448,7 @@ async function main() {
       const cookies = await ses.cookies.get({ name: "GTK" });
       return cookies.length > 0 ? cookies[0].value : "";
     },
+    dropStaleCookies: siteCookies.dropStaleTwins,
     userAgent: ses.getUserAgent(),
   });
 
@@ -464,6 +486,7 @@ async function main() {
   setupOfflineRecovery(mainWindow, {
     loadingPage: LOADING_PAGE,
     showStatus: (text) => setLoadingStatus(mainWindow, text),
+    clearCookies: siteCookies.clearSessionCookies,
   });
 
   setLoadingStatus(mainWindow, "Authentification…");
@@ -474,8 +497,10 @@ async function main() {
 
   // Pas de reseau, ou EcoleDirecte muet : on reessaie en le disant, plutot
   // que d'ouvrir un site qui ne chargera pas.
-  while (!state && lastAuthFailure === "NETWORK_ERROR") {
-    await waitBeforeRetry((text) => setLoadingStatus(mainWindow, text));
+  while (!state && lastAuthFailure.unavailable) {
+    await waitBeforeRetry((text) => setLoadingStatus(mainWindow, text), lastAuthFailure.httpStatus);
+    if (mainWindow.isDestroyed()) return;
+    await siteCookies.clearSessionCookies();
     setLoadingStatus(mainWindow, "Authentification…");
     state = await ensureAuthenticated(mainWindow, deps);
   }
@@ -483,9 +508,7 @@ async function main() {
   setLoadingStatus(mainWindow, "Chargement d'ÉcoleDirecte…");
   // Un echec de chargement ne doit pas interrompre la suite (badge, mises a
   // jour, telechargements) : la reprise hors ligne rechargera la page.
-  await mainWindow.loadURL(state ? HOME_URL : LOGIN_URL).catch((err) => {
-    console.warn("Chargement initial du site échoué :", err.message);
-  });
+  await loadOrLeaveToRecovery(mainWindow, state ? HOME_URL : LOGIN_URL);
 
   // Si l'injection de session avait echoue, le SPA nous renverrait ici
   // vers /login : cette ligne est le temoin le plus direct.

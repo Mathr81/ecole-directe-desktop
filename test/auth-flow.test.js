@@ -145,4 +145,18 @@ test("une erreur reseau devient un etat failed, pas une exception", async () => 
   const res = await flow.authenticate();
   assert.equal(res.status, "failed");
   assert.equal(res.code, "NETWORK_ERROR");
+  assert.equal(res.unavailable, true);
+  assert.equal(res.httpStatus, 0);
+});
+
+test("une erreur HTTP est une panne a reessayer, un refus non", async () => {
+  const run = (login) => createAuthFlow({ edApi: { login }, credentialsStore: makeStore() }).authenticate();
+
+  const down = await run(async () => { throw Object.assign(new Error("HTTP"), { httpStatus: 503 }); });
+  assert.equal(down.code, "HTTP_503");
+  assert.equal(down.unavailable, true);
+  assert.equal(down.httpStatus, 503);
+
+  const refused = await run(async () => ({ code: 505, message: "Invalide", data: {} }));
+  assert.equal(Boolean(refused.unavailable), false);
 });

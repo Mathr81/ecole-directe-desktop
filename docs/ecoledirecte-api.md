@@ -60,6 +60,34 @@ même avec des identifiants corrects. Séquence :
 jar de la session : le cookie est donc relisible via
 `session.cookies.get({ name: "GTK" })` et atterrit dans la fenêtre. Vérifié.
 
+### Le GTK a un cookie jumeau au nom variable, qui s'accumule
+
+Vérifié le 30/11/2026. Le même appel pose un **second** cookie, `httponly`,
+dont le **nom** est un hexadécimal de 462 caractères (520 en mode mobile),
+différent au bout d'une minute environ. Il s'ajoute donc aux précédents :
+environ 1 Ko de plus par connexion. Les deux sont des cookies de session sur
+`domain=ecoledirecte.com`, envoyés à `www` comme à `api`.
+
+Mesuré dans Electron avec des cookies factices de même taille :
+
+| Jumeaux | `www` | `api` |
+|---|---|---|
+| 5 | 200 | 200 |
+| 10, 20 | **400** | 200 |
+| 40 | `-337 ERR_HTTP2_PROTOCOL_ERROR` | 200 |
+| 80 | `-100 ERR_CONNECTION_CLOSED` | 400 |
+| 150 | `-100` | `-100` |
+
+Avec une connexion toutes les 7 à 13 minutes pour le badge, le site devenait
+injoignable jusqu'au redémarrage de l'application. D'où
+`src/main/auth/site-cookies.js` : les anciens jumeaux sont effacés avant
+chaque `gtk=1`, et la reprise (`offline.js`) efface tous les cookies de
+session du site avant de réessayer.
+
+Les effacer ne coupe pas la session ouverte : en mode navigateur, le jeton
+répond toujours `200` une fois les deux cookies supprimés. Vérifié sur le
+compte réel par `scripts/diag-page-token.js`.
+
 ## Les clés `cn`/`cv` sont réutilisables, mais peuvent mourir
 
 `doubleauth.awp?verbe=post` renvoie un couple `{ cn, cv }` à joindre au champ

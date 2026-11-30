@@ -213,3 +213,50 @@ test("unreadMessagesCount part avec l'UA du navigateur, celui du jeton de la pag
   await api.unreadMessagesCount({ token: "TOK", eleveId: 1 });
   assert.equal(calls[0].init.headers["User-Agent"], "UA");
 });
+
+// Une page d'erreur HTML (400, maintenance) est une panne, pas un refus.
+test("une reponse sans code metier leve une erreur portant le statut HTTP", async () => {
+  for (const json of [
+    async () => JSON.parse("<html>"),
+    async () => ({ erreur: "maintenance" }),
+  ]) {
+    let calls = 0;
+    const api = createEdApi({
+      fetchImpl: async () => {
+        calls += 1;
+        return calls === 1 ? { ok: true, status: 200 } : { ok: false, status: 400, json };
+      },
+      readGtkCookie: async () => "GTK",
+      userAgent: "UA",
+    });
+    await assert.rejects(api.login({ identifiant: "u", motdepasse: "p" }), { httpStatus: 400 });
+  }
+});
+
+// Sans GTK le login repond 505 : l'app redemanderait le mot de passe a tort.
+test("un GET gtk en erreur interrompt la connexion avant l'envoi du mot de passe", async () => {
+  let calls = 0;
+  const api = createEdApi({
+    fetchImpl: async () => { calls += 1; return { ok: false, status: 503 }; },
+    readGtkCookie: async () => "",
+    userAgent: "UA",
+  });
+  await assert.rejects(api.login({ identifiant: "u", motdepasse: "p" }), { httpStatus: 503 });
+  assert.equal(calls, 1);
+});
+
+test("le menage des cookies precede le GET gtk, et son echec ne bloque rien", async () => {
+  const order = [];
+  const api = createEdApi({
+    fetchImpl: async (url) => {
+      order.push(url.includes("gtk=1") ? "gtk" : "login");
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => OK_BODY };
+    },
+    readGtkCookie: async () => "GTK",
+    dropStaleCookies: async () => { order.push("menage"); throw new Error("jar"); },
+    userAgent: "UA",
+    warn: () => {},
+  });
+  assert.equal((await api.login({ identifiant: "u", motdepasse: "p" })).code, 200);
+  assert.deepEqual(order, ["menage", "gtk", "login"]);
+});
