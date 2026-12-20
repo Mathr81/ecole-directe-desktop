@@ -561,7 +561,12 @@ if (!app.requestSingleInstanceLock()) {
 
   // Meme identifiant que l'installeur (build.appId) : sous Windows, les
   // notifications sont rattachees a l'application par cet identifiant.
-  if (process.platform === "win32") app.setAppUserModelId("desktop.ecole-directe.app");
+  // En developpement, Electron cree un raccourci « Electron » vers
+  // electron.exe pour l'identifiant : partage avec l'app installee, il lui
+  // volait ses notifications (icone d'Electron, clic qui lance electron.exe).
+  if (process.platform === "win32") {
+    app.setAppUserModelId(app.isPackaged ? "desktop.ecole-directe.app" : "desktop.ecole-directe.app.dev");
+  }
 
   app.whenReady().then(() => {
     main().catch((err) => {
