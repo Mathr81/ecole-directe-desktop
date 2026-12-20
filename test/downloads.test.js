@@ -186,7 +186,7 @@ test("les positions sont arrondies a l'entier", () => {
 // fenetre principale. Tout autre contexte — la <webview> d'un popup, par
 // exemple — retombait sur le defaut d'Electron : une fenetre nue.
 
-const { decideWindowOpen, isSafeExternalUrl } = require("../src/main/windows/window-policy");
+const { decideWindowOpen, isSafeExternalUrl, staysInMainWindow } = require("../src/main/windows/window-policy");
 
 test("l'API n'est autorisee que sur son hote exact", () => {
   assert.equal(decideWindowOpen("https://evil.com/?api.ecoledirecte.com"), "popup");
@@ -228,4 +228,14 @@ test("une URL absente ou vide n'ouvre rien", () => {
   assert.equal(decideWindowOpen(""), "deny");
   assert.equal(decideWindowOpen(null), "deny");
   assert.equal(decideWindowOpen(undefined), "deny");
+});
+
+test("la fenetre principale ne quitte pas EcoleDirecte", () => {
+  assert.equal(staysInMainWindow("https://www.ecoledirecte.com/Accueil"), true);
+  assert.equal(staysInMainWindow("https://ecoledirecte.com/"), true);
+  assert.equal(staysInMainWindow("https://onedrive.live.com/?id=x"), false);
+  assert.equal(staysInMainWindow("https://1drv.ms/f/s!abc"), false);
+  assert.equal(staysInMainWindow("https://evilecoledirecte.com/"), false);
+  assert.equal(staysInMainWindow("https://www.ecoledirecte.com.evil.com/"), false);
+  assert.equal(staysInMainWindow("file:///C:/x.html"), false);
 });

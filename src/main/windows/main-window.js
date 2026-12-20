@@ -5,7 +5,7 @@ const { registerWindowShortcuts, runShortcut } = require("../features/shortcuts"
 const { loadWindowState, saveWindowState } = require("../lib/window-state");
 const { createPopupWindow } = require("./popup-window");
 const { showPalette } = require("./palette-window");
-const { applyWindowPolicy } = require("./window-policy");
+const { applyWindowPolicy, isSafeExternalUrl, staysInMainWindow } = require("./window-policy");
 
 const DEFAULT_WIDTH = 1400;
 const DEFAULT_HEIGHT = 900;
@@ -109,6 +109,24 @@ function createMainWindow() {
   // <webview> des popups : la poser ici seulement laissait tout autre
   // contexte ouvrir des fenetres nues.
   applyWindowPolicy(mainWindow.webContents, { openPopup: createPopupWindow });
+
+  // Un lien externe clique dans la page s'ouvre dans un popup, au lieu
+  // d'emmener la fenetre principale hors d'EcoleDirecte.
+  const keepOnEcoleDirecte = (event) => {
+    if (staysInMainWindow(event.url)) return;
+    event.preventDefault();
+    console.log(`Navigation externe reprise dans un popup — ${String(event.url).slice(0, 110)}`);
+    if (isSafeExternalUrl(event.url)) createPopupWindow(event.url);
+  };
+  mainWindow.webContents.on("will-navigate", keepOnEcoleDirecte);
+
+  // Idem pour un lien que le serveur redirige hors d'EcoleDirecte. initiator
+  // est nul pour nos propres loadURL : une redirection du site pendant un
+  // chargement de l'app (page de maintenance) reste dans la fenetre. Les
+  // iframes de la page gardent leurs redirections.
+  mainWindow.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame && event.initiator) keepOnEcoleDirecte(event);
+  });
 
   mainWindow.webContents.on("did-finish-load", () => {
     mainWindow.webContents.executeJavaScript(`

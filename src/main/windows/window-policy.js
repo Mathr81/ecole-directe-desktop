@@ -55,6 +55,17 @@ function decideWindowOpen(url) {
   return "popup";
 }
 
+/**
+ * La fenetre principale reste sur EcoleDirecte. Un lien sans target="_blank"
+ * (un lien OneDrive dans un message, par exemple) la faisait naviguer
+ * ailleurs, sans retour possible : elle n'a ni barre d'adresse ni bouton
+ * Precedent.
+ */
+function staysInMainWindow(url) {
+  const host = hostnameOf(url);
+  return host === "ecoledirecte.com" || host.endsWith(".ecoledirecte.com");
+}
+
 function hostnameOf(url) {
   try { return new URL(url).hostname; } catch { return ""; }
 }
@@ -123,4 +134,4 @@ function isAutoCreated(win) {
   return Boolean(win) && autoCreated.has(win);
 }
 
-module.exports = { decideWindowOpen, applyWindowPolicy, isAutoCreated, isSafeExternalUrl };
+module.exports = { decideWindowOpen, applyWindowPolicy, isAutoCreated, isSafeExternalUrl, staysInMainWindow };
